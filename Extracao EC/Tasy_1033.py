@@ -50,9 +50,10 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from certificado_handler import NativeDialogHandler
+from encoding_utils import decodificar_bytes
 
 BASE_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = BASE_DIR / "configui.json"
+CONFIG_PATH = BASE_DIR / "config.json"
 OUTPUT_DIR = BASE_DIR / "output"
 RELATORIO_CODIGO = "1033"
 
@@ -197,7 +198,7 @@ def load_params() -> dict:
 
 
 def carregar_periodo() -> tuple[str, str]:
-    """Le o periodo global (topo de configui.json), unico para Intus e Tasy.
+    """Le o periodo global (topo de config.json), unico para Intus e Tasy.
 
     Valida o formato dd/mm/aaaa e a ordem das datas (mesmas regras do Intus).
     Retorna ("", "") em caso de erro para o fluxo abortar antes de baixar.
@@ -213,7 +214,7 @@ def carregar_periodo() -> tuple[str, str]:
         d_inicio = datetime.strptime(inicio, "%d/%m/%Y")
         d_fim = datetime.strptime(fim, "%d/%m/%Y")
     except ValueError:
-        LOG.info("[ERRO] data_inicial/data_final em configui.json devem ser dd/mm/aaaa")
+        LOG.info("[ERRO] data_inicial/data_final em config.json devem ser dd/mm/aaaa")
         return "", ""
     if d_inicio > d_fim:
         LOG.info("[ERRO] data_inicial nao pode ser posterior a data_final")
@@ -543,7 +544,7 @@ def handle_user_selection(driver, timeout: int = 2) -> bool:
 def carregar_estabelecimentos() -> list:
     """Le ListaEstabelecimentos.xlsx (aba Lista). Retorna [{nome}].
 
-    Periodo agora e GLOBAL em configui.json (data_inicial/data_final), o mesmo
+    Periodo agora e GLOBAL em config.json (data_inicial/data_final), o mesmo
     range usado pelo Intus. Colunas inicio/fim
     na planilha sao ignoradas se ainda existirem.
     """
@@ -1612,7 +1613,7 @@ def validar_e_converter_tsv(origem: Path, nome_estab: str) -> tuple[str, Path | 
     try:
         if not origem.exists() or origem.stat().st_size < 10:
             return ("invalido", None)
-        texto = origem.read_bytes().decode("cp1252", errors="replace")
+        texto = decodificar_bytes(origem.read_bytes())
     except Exception as e:
         LOG.info(f"[VALID] Falha ao ler {origem.name}: {e} -> invalido")
         return ("invalido", None)
@@ -1708,7 +1709,7 @@ def main() -> None:
     senha = tasy["senha"].strip()
 
     if not all([url, usuario, senha]):
-        raise SystemExit("Preencha url, usuario e senha em configui.json")
+        raise SystemExit("Preencha url, usuario e senha em config.json")
 
     dialog_handler = NativeDialogHandler()
     driver = make_driver(auto["timeout_segundos"])
@@ -1838,12 +1839,12 @@ def main() -> None:
         pular_existentes = bool(extracao_cfg.get("pular_existentes", False))
         download_dir = Path.home() / "Downloads"
 
-        # Periodo GLOBAL vindo do configui.json (mesmo range do Intus).
+        # Periodo GLOBAL vindo do config.json (mesmo range do Intus).
         # Carregado ANTES de decidir limpar a pasta: o marcador de periodo
         # define se a rodada RETOMA (mesmo periodo) ou RECOMECA (mudou).
         data_inicio, data_fim = carregar_periodo()
         if not data_inicio or not data_fim:
-            LOG.info("[ERRO] Periodo ausente em configui.json (data_inicial/data_final)")
+            LOG.info("[ERRO] Periodo ausente em config.json (data_inicial/data_final)")
             take_screenshot(driver, "erro_periodo_global")
             return
         LOG.info(f"[CFG] Periodo global: {data_inicio} a {data_fim}")
@@ -1884,7 +1885,7 @@ def main() -> None:
         if limite_teste and limite_teste > 0:
             estabelecimentos = estabelecimentos[:limite_teste]
             LOG.info(f"[MODO TESTE] Executando apenas {len(estabelecimentos)} estabelecimento(s). "
-                  f"Para rodar todos, ajuste extracao.limite_teste=0 em configui.json")
+                  f"Para rodar todos, ajuste extracao.limite_teste=0 em config.json")
 
         ok_count = fail = vazios = 0
         for idx, est in enumerate(estabelecimentos, 1):

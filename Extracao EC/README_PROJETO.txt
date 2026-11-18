@@ -10,10 +10,11 @@ Descricao: Script de extracao de dados do MySQL para arquivo Parquet (compressao
 ====================================================================================
 
 Extracao EC/
-├── configui.json                # Arquivo UNICO de configuracao (banco, periodo,
+├── config.json                # Arquivo UNICO de configuracao (banco, periodo,
 │                                #   SSO Tasy, pastas, automacao e extracao)
 ├── Intus.py                     # Script principal (Python)
-├── gerenciar_tarefa.bat         # Menu para gerenciar tarefa agendada no Windows
+├── encoding_utils.py            # Decode UTF-8/cp1252 + correcao de mojibake
+├── executar.bat                 # Menu: Intus, Tasy ou ambos (aceita argumento)
 ├── requirements.txt             # Dependencias Python
 ├── Querys/
 │   ├── EC.sql                   # Query completa (36 colunas, todos estabelecimentos)
@@ -41,7 +42,7 @@ Extracao EC/
 - Type hints, logging estruturado, context manager para conexao.
 
 Funcoes principais:
-  carregar_config / _validar_config  -> le e valida o configui.json
+  carregar_config / _validar_config  -> le e valida o config.json
   carregar_query                     -> le o .sql em Querys/
   conectar                           -> context manager da Engine SQLAlchemy
   corrigir_mojibake / _tem_marca...  -> desfaz double-encoding
@@ -51,7 +52,7 @@ Funcoes principais:
   salvar_parquet                     -> grava .parquet (zstd)
   main                               -> orquestra o fluxo
 
-2.2 configui.json (ARQUIVO UNICO - Senha em texto puro, PENDENTE DE CORRECAO)
+2.2 config.json (ARQUIVO UNICO - Senha em texto puro, PENDENTE DE CORRECAO)
 ───────────────────────────────────────────────────────────────────────────────────
 Unifica o antigo Config.json (banco) e o antigo parametros.json (Tasy/pastas/
 automacao). Layout:
@@ -74,7 +75,7 @@ OBS: data_inicial/data_final (dd/mm/aaaa) ficam no TOPO e sao a UNICA fonte de
      periodo: Intus.py, Tasy_1033.py e consolidar_ec.py leem as mesmas chaves.
      Nao existe mais o bloco extracao.periodo.
 
-OBS: A senha esta em texto puro no configui.json. Sugestao pendente: usar
+OBS: A senha esta em texto puro no config.json. Sugestao pendente: usar
      variavel de ambiente (DB_PASSWORD) ou .env para remover o segredo do JSON.
 
 2.3 requirements.txt
@@ -95,20 +96,11 @@ WHERE dt_periodo_inicial >= :data_inicio
   AND ds_etapa <> 'Contas Canceladas'
   AND cd_estabelecimento NOT IN (264,265)
 
-Os valores de :data_inicio e :data_fim vem do configui.json (data_inicial e
+Os valores de :data_inicio e :data_fim vem do config.json (data_inicial e
 data_final, em dd/mm/aaaa) e sao convertidos para yyyy-mm-dd pelo Intus.py.
 
-O Tasy_1033.py tambem le o MESMO periodo do configui.json (data_inicial e
+O Tasy_1033.py tambem le o MESMO periodo do config.json (data_inicial e
 data_final), garantindo que Intus e Tasy_1033 rodem com o mesmo range de datas.
-
-2.5 gerenciar_tarefa.bat
-───────────────────────────────────────────────────────────────────────────────────
-Menu interativo para gerenciar a tarefa agendada "ExtracaoEC" no Windows:
-  [1] Criar tarefa    - pergunta dia da semana e horario
-  [2] Alterar dia e horario
-  [3] Deletar tarefa
-  [0] Sair
-Executa: venv\Scripts\python.exe "C:\Alexandre\Repositorios\DaVita\Extracao EC\Intus.py"
 
 ====================================================================================
 3. FORMATO DE SAIDA (Parquet)
@@ -130,7 +122,7 @@ Ponto de atencao:
 Tasy_1033 (consolidar_ec.py):
   - Le os XLSX de ~/Downloads/1033 e grava CRONICO-YYYYMMDD-HHMM.parquet.
   - Filtra pela coluna "Dt periodo inicial": mantem apenas linhas com data
-    entre data_inicial e data_final (configui.json). Linhas
+    entre data_inicial e data_final (config.json). Linhas
     com data vazia/invalida ou fora do range sao descartadas.
   - Colunas finais "ds_modalidade" (CRONICO) e "gravacao"
     (YYYY-MM-DD HH:MM:SS), no mesmo padrao do Intus.
@@ -138,6 +130,10 @@ Tasy_1033 (consolidar_ec.py):
     (CNPJ, carteirinha, nr_*, protocolo, titulo) permanecem texto para
     preservar zeros a esquerda. Se algum valor fugir do formato, a coluna
     inteira fica texto e gera aviso (nenhum dado e perdido).
+  - Encoding: o TSV exportado pelo Tasy e decodificado por
+    encoding_utils.decodificar_bytes (tenta UTF-8; cai para cp1252). Antes de
+    gravar, o consolidar aplica uma rede de seguranca de mojibake nos nomes e
+    valores das colunas de texto.
 
 ====================================================================================
 4. TAREFA AGENDADA (Windows Task Scheduler)
@@ -162,7 +158,7 @@ Para abrir o Agendador de Tarefas:
 [29/07/2026]
   - Type hints em todas as funcoes.
   - print() substituido por logging estruturado.
-  - Validacao de chaves obrigatorias no configui.json.
+  - Validacao de chaves obrigatorias no config.json.
   - Conexao com banco via @contextmanager (dispose automatico).
   - Delimitador CSV alterado para ";" (ponto e virgula).
 
@@ -173,13 +169,13 @@ Para abrir o Agendador de Tarefas:
     (travessoes, aspas e euro), mantendo maiusculas legitimas.
   - Contagem de colunas de texto no log corrigida (nao conta vl_conta).
   - requirements.txt inclui pyarrow.
-  - Periodo configuravel no configui.json (data_inicial/data_final em dd/mm/aaaa),
+  - Periodo configuravel no config.json (data_inicial/data_final em dd/mm/aaaa),
     injetado nas queries como binds :data_inicio / :data_fim.
-  - gerenciar_tarefa.bat e README atualizados (pasta "Extracao EC" e Intus.py).
+  - README atualizado (pasta "Extracao EC" e Intus.py).
 
 [10/11/2026]
-  - Config.json + parametros.json unificados em configui.json (arquivo unico).
-  - data_inicial/data_final no TOPO do configui.json: Intus.py, Tasy_1033.py e
+  - Config.json + parametros.json unificados em config.json (arquivo unico).
+  - data_inicial/data_final no TOPO do config.json: Intus.py, Tasy_1033.py e
     consolidar_ec.py leem a MESMA fonte (fim do bloco extracao.periodo).
   - Intus e Tasy validam formato dd/mm/aaaa e ordem das datas; leitura tolera BOM.
   - Intus.py usa BASE_DIR (nao depende mais do diretorio atual).
@@ -188,7 +184,7 @@ Para abrir o Agendador de Tarefas:
 6. PENDENCIAS
 ====================================================================================
 
-[ ] Remover senha do configui.json (usar variavel de ambiente ou .env).
+[ ] Remover senha do config.json (usar variavel de ambiente ou .env).
 [ ] Opcional: unificar "Extracao EC/" (Parquet) e "Extracao EC - CSV gz/" (CSV.gz).
 
 ====================================================================================
@@ -197,12 +193,16 @@ Para abrir o Agendador de Tarefas:
 
 Executar manualmente:
   cd "C:\Alexandre\Repositorios\DaVita\Extracao EC"
+  executar.bat                        (menu: Intus, Tasy ou ambos)
+  executar.bat intus                  (apenas MySQL/AGUDO)
+  executar.bat tasy                   (apenas Tasy 1033/CRONICO)
+  executar.bat ambos                  (Intus.py e depois Tasy_1033.py)
   venv\Scripts\python Importacao.py   (Intus.py e depois Tasy_1033.py)
   venv\Scripts\python Intus.py        (apenas MySQL)
   venv\Scripts\python Tasy_1033.py    (apenas Tasy 1033)
 
-Gerenciar tarefa agendada:
-  .\gerenciar_tarefa.bat
+Gerenciar tarefa agendada (PowerShell):
+  Unregister-ScheduledTask -TaskName "ExtracaoEC" -Confirm:$false   (excluir)
 
 Verificar tarefa:
   Get-ScheduledTask -TaskName "ExtracaoEC" | Format-List *

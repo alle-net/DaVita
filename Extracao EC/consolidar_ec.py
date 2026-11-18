@@ -4,12 +4,12 @@ Spec:
 - 1 linha por registro, todas as colunas originais +
   ds_modalidade='CRONICO' e gravacao='<run YYYY-MM-DD HH:MM:SS>'.
 - Filtra pela coluna "Dt periodo inicial" mantendo apenas datas dentro do
-  periodo global (data_inicial/data_final) de configui.json.
+  periodo global (data_inicial/data_final) de config.json.
 - Tipa datas (date32) e "Vl conta" (float64); identificadores permanecem texto.
   Se algum valor nao seguir o formato, a coluna fica texto e gera aviso.
 - Parquet (pyarrow + compression zstd).
 - Nome: <prefixo>-yyyyMMdd-hhmm.parquet no diretorio de saida.
-- Destino e prefixo configuraveis em configui.json > saida
+- Destino e prefixo configuraveis em config.json > saida
   (consolidado_diretorio, consolidado_prefixo). Default: ~/Downloads.
 - Inclui tudo (xlsx vazios contribuem com 0 linhas, sem quebrar).
 
@@ -22,8 +22,10 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
+from encoding_utils import MARCAS_MOJIBAKE, corrigir_mojibake
+
 BASE_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = BASE_DIR / "configui.json"
+CONFIG_PATH = BASE_DIR / "config.json"
 
 MODALIDADE = "CRONICO"
 COLUNA_PERIODO = "Dt periodo inicial"
@@ -58,7 +60,7 @@ def _parse_data(valor: object) -> datetime | None:
 
 
 def carregar_periodo() -> tuple[datetime | None, datetime | None]:
-    """Periodo global (topo de configui.json), o mesmo usado por Intus e Tasy."""
+    """Periodo global (topo de config.json), o mesmo usado por Intus e Tasy."""
     cfg = load_params()
     inicio = _parse_data(cfg.get("data_inicial"))
     fim = _parse_data(cfg.get("data_final"))
@@ -81,6 +83,40 @@ def resolver_coluna(df, alvo: str) -> str | None:
         if _norm(coluna) == alvo_norm:
             return coluna
     return None
+
+
+def corrigir_textos(df):
+    """Rede de seguranca: desfaz mojibake nos nomes e valores das colunas.
+
+    So percorre valores que contem marcadores de double-encoding, evitando o
+    custo de mapear todas as linhas.
+    """
+    nomes = {}
+    for coluna in df.columns:
+        novo = corrigir_mojibake(str(coluna))
+        if novo != coluna:
+            nomes[coluna] = novo
+    if nomes:
+        df = df.rename(columns=nomes)
+
+    padrao = "|".join(MARCAS_MOJIBAKE)
+    corrigidos = 0
+    for coluna in df.select_dtypes(include=["object", "string"]).columns:
+        serie = df[coluna].astype("string")
+        mascara = serie.str.contains(padrao, regex=True, na=False)
+        if not mascara.any():
+            continue
+        antes = serie[mascara]
+        depois = antes.map(corrigir_mojibake)
+        alterados = antes.ne(depois).fillna(False)
+        if not alterados.any():
+            continue
+        idx = alterados[alterados].index
+        df.loc[idx, coluna] = depois.loc[idx]
+        corrigidos += len(idx)
+    if corrigidos:
+        print(f"[EC] Mojibake corrigido em {corrigidos} valor(es).")
+    return df
 
 
 def _texto_limpo(serie):
@@ -201,7 +237,7 @@ def consolidar() -> Path | None:
 
     inicio, fim = carregar_periodo()
     if inicio is None or fim is None:
-        print("[EC-ERRO] Periodo invalido/ausente em configui.json "
+        print("[EC-ERRO] Periodo invalido/ausente em config.json "
               "(data_inicial/data_final) — consolidacao abortada")
         return None
     print(f"[EC] Periodo: {inicio:%d/%m/%Y} a {fim:%d/%m/%Y} "
@@ -222,6 +258,7 @@ def consolidar() -> Path | None:
         except Exception as e:
             print(f"[EC-AVISO] {f.name}: leitura falhou ({e}) — pulado")
             continue
+        df = corrigir_textos(df)
         if len(df) == 0:
             vazios.append(f.stem)
         df, fora, sem_data, filtrado = filtrar_periodo(df, inicio, fim)

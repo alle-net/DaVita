@@ -15,8 +15,10 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.sql import sqltypes
 
+from encoding_utils import corrigir_mojibake
+
 BASE_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = BASE_DIR / "configui.json"
+CONFIG_PATH = BASE_DIR / "config.json"
 
 MAX_TENTATIVAS = 3
 INTERVALO = 2
@@ -54,7 +56,7 @@ def _validar_config(config: dict[str, Any]) -> None:
     faltando = CHAVES_OBRIGATORIAS - config.keys()
     if faltando:
         raise KeyError(
-            f"configui.json faltando chaves obrigatorias: {', '.join(sorted(faltando))}"
+            f"config.json faltando chaves obrigatorias: {', '.join(sorted(faltando))}"
         )
 
 
@@ -70,10 +72,10 @@ def periodo_mysql(config: dict[str, Any]) -> dict[str, str]:
         fim = datetime.strptime(str(config["data_final"]).strip(), "%d/%m/%Y")
     except ValueError as e:
         raise ValueError(
-            "configui.json: data_inicial e data_final devem estar no formato dd/mm/aaaa"
+            "config.json: data_inicial e data_final devem estar no formato dd/mm/aaaa"
         ) from e
     if inicio > fim:
-        raise ValueError("configui.json: data_inicial nao pode ser posterior a data_final")
+        raise ValueError("config.json: data_inicial nao pode ser posterior a data_final")
     return {
         "data_inicio": inicio.strftime("%Y-%m-%d"),
         "data_fim": fim.strftime("%Y-%m-%d"),
@@ -96,42 +98,6 @@ def conectar(config: dict[str, Any]) -> Iterator[Engine]:
         yield engine
     finally:
         engine.dispose()
-
-
-# Marcadores de double-encoding UTF-8 lido como cp1252/latin1.
-# Inclui "â", que cobre travessões, aspas e € (ex: 'â€“' -> '–').
-MARCAS_MOJIBAKE = ("Ã", "Â", "â")
-
-
-def _tem_marca_mojibake(texto: str) -> bool:
-    return any(marca in texto for marca in MARCAS_MOJIBAKE)
-
-
-def corrigir_mojibake(valor: Any) -> Any:
-    """Corrige texto com double-encoding tipo 'GoiÃ¢nia' -> 'Goiânia'.
-
-    Retorna o valor inalterado se não for str ou se não houver marca de mojibake.
-    """
-    if not isinstance(valor, str):
-        return valor
-    if not _tem_marca_mojibake(valor):
-        return valor
-    texto = valor
-    # até 2 níveis (cobre double-encoding)
-    for _ in range(2):
-        if not _tem_marca_mojibake(texto):
-            break
-        corrigido = None
-        for enc in ("cp1252", "latin1"):
-            try:
-                corrigido = texto.encode(enc).decode("utf-8")
-                break
-            except (UnicodeEncodeError, UnicodeDecodeError):
-                continue
-        if corrigido is None or corrigido == texto:
-            break
-        texto = corrigido
-    return texto
 
 
 def tratar_textos_df(df: pd.DataFrame) -> pd.DataFrame:
