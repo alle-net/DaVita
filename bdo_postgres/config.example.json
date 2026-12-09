@@ -1,0 +1,27 @@
+{
+  "mysql": {
+    "host": "HOST_MYSQL",
+    "port": 3306,
+    "user": "USUARIO_MYSQL",
+    "password": "SENHA_MYSQL",
+    "database": "BANCO_MYSQL",
+    "charset": "utf8mb4",
+    "query_file": "queries/ecc.sql"
+  },
+  "postgres": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "database": "davita",
+    "user": "davita",
+    "password": "SENHA_POSTGRES",
+    "schema": "raw"
+  },
+  "backup": {
+    "dir": "C:\\caminho\\pasta\\backups",
+    "pg_bin": "C:\\Program Files\\PostgreSQL\\18\\bin",
+    "keep": 1
+  },
+  "etl": {
+    "batch_size": 20000
+  }
+}

@@ -1,0 +1,228 @@
+# Processo do projeto `bdo_postgres` — MySQL → PostgreSQL (camada raw)
+
+Documento de registro de tudo que foi feito no projeto, decisões tomadas e como operar.
+Atualizado em: 09/12/2026.
+
+---
+
+## 1. Objetivo
+
+Extrair a tabela `status_conta` do MySQL (base de produção) e gravá-la no PostgreSQL
+como **cópia espelho** (todas as colunas), acrescentando apenas colunas de controle de
+carga (`batch_id` e `insert_em`). A tabela de destino **não guarda histórico**: a cada
+execução é esvaziada e recarregada. Antes de cada carga é gerado um **backup de
+segurança** do banco, mantendo apenas o mais recente.
+
+Essa camada `raw` serve como dado bruto para posterior normalização em um Data
+Warehouse (modelo estrela) no schema `dw`.
+
+---
+
+## 2. Ambiente
+
+- Windows 11, Python 3.14.2 em `.venv`.
+- PostgreSQL 18.6 (serviço `postgresql-x64-18`, porta 5432).
+  - Binários: `C:\Program Files\PostgreSQL\18\bin`.
+- Banco do projeto: **`davita`** (o nome antigo `davita_postgres` foi substituído).
+- Origem MySQL remota: host `149.28.212.92:3306`, base `nefrolco_davita_panel`,
+  tabela `status_conta` (2.337.439 linhas, 62 colunas).
+- Pasta de backup sincronizada com o SharePoint:
+  `C:\Users\alexandresilva3\OneDrive - DaVita\Ciclo da Receita - Backups`.
+
+---
+
+## 3. Decisões de arquitetura
+
+### 3.1 Python em vez de Pentaho
+Optou-se por **Python** (PyMySQL + psycopg) em vez do Pentaho PDI: o ambiente já
+estava preparado, o volume é tranquilo para `COPY`, e o Pentaho adicionaria
+JVM/peso e complexidade sem ganho.
+
+### 3.2 Estratégia de carga (espelho com full replace)
+Inicialmente cogitou-se manter histórico por carga (append). O requisito final foi
+ser um **espelho**: esvaziar (`TRUNCATE`) e recarregar todos os dados a cada execução.
+- Falha na carga = **rollback transacional** (dados antigos preservados).
+- Reexecução gera novo `batch_id` e novo `insert_em`.
+- Sem retenção de dados no banco; o histórico fica nos arquivos de backup.
+
+### 3.3 Backup
+Antes de truncar, é gerado um `pg_dump` (formato custom `-Fc`) do banco, validado com
+`pg_restore --list` e movido para a pasta do SharePoint. A rotação mantém **1** backup
+(o mais novo). O backup é retirado **antes** da carga; portanto representa o estado
+imediatamente anterior à última carga.
+
+---
+
+## 4. Banco de dados (PostgreSQL)
+
+### 4.1 Papéis e permissões
+- `davita`: login dono do projeto (não é superusuário); dono do schema `raw` e das
+  tabelas.
+- `alle-net@live.com`: superusuário usado para administração (criar schema, conceder).
+- `bruno.medeiros@davita.com`: login **somente leitura** com acesso apenas à view
+  `dw.vw_teste` (teste).
+- Concedido `pg_read_all_data` a `davita`, necessário para o `pg_dump` ler objetos de
+  outros donos (ex.: sequências de tabelas de teste criadas por outro usuário).
+
+### 4.2 Objetos criados (schema `raw`)
+Arquivo: `sql/ddl_raw.sql` (idempotente, rodar como `davita`).
+
+- `raw.seq_batch`: sequência para o `batch_id` (um valor por carga).
+- `raw.status_conta`: 62 colunas espelho do MySQL + `batch_id bigint NOT NULL` +
+  `insert_em timestamptz NOT NULL`. Todas as colunas de origem são anuláveis (camada
+  tolerante).
+- `raw.etl_carga`: log de cargas:
+  `batch_id` (PK), `iniciado_em`, `finalizado_em`, `linhas_origem`, `linhas_destino`,
+  `status` (`INICIADO`/`SUCESSO`/`ERRO`), `mensagem`, `backup_arquivo`.
+- Índices: `ix_status_conta_batch_id`, `ix_status_conta_insert_em`.
+
+### 4.3 Mapeamento de tipos MySQL → PostgreSQL
+Gerado a partir do `information_schema` do MySQL:
+- `int unsigned` → `bigint`; `bigint` → `bigint`.
+- `decimal(p,s)` → `numeric(p,s)`.
+- `varchar(n)`/`char(n)` → `varchar(n)`/`char(n)`.
+- `date` → `date`; `datetime`/`timestamp` → `timestamp`.
+- `enum`/`set` → `text`.
+- Nomes de coluna sempre entre aspas (ex.: `"update"`, palavra reservada no Postgres).
+- Datas inválidas do MySQL (`0000-00-00`, `0000-01-01`, meses/dias `00`) são
+  convertidas para `NULL` na extração.
+
+### 4.4 Objetos de teste (schema `dw`)
+- `dw.teste` (tabela de teste, 3 colunas/linhas) e `dw.vw_teste` (view) criados durante
+  testes iniciais de conexão/Excel. Não fazem parte do ETL de produção.
+
+---
+
+## 5. Arquivos do projeto
+
+| Arquivo | Função |
+|---|---|
+| `etl_status_conta.py` | Script ETL (extração, backup, carga, conciliação, rotação). |
+| `config.json` | Configuração local (credenciais) — **ignorado pelo Git**. |
+| `config.example.json` | Modelo de configuração (sem segredos), versionado. |
+| `queries/ecc.sql` | Query de extração: `SELECT * FROM status_conta` (sem filtro). |
+| `sql/ddl_raw.sql` | DDL do schema `raw` (sequência, tabelas, índices). |
+| `requirements.txt` | Dependências: `PyMySQL`, `psycopg[binary]`. |
+| `TUTORIAL_OUTRA_MAQUINA.md` | Como preparar outra máquina (Excel/Power BI, Npgsql). |
+| `PROCESSO.md` | Este documento. |
+
+> Segredos **não** vão para o Git: `config.json` está no `.gitignore`.
+
+---
+
+## 6. Configuração (`config.example.json`)
+
+Estrutura (ver arquivo real `config.json` local):
+```json
+{
+  "mysql":   { "host": "...", "port": 3306, "user": "...", "password": "...",
+               "database": "...", "charset": "utf8mb4", "query_file": "queries/ecc.sql" },
+  "postgres":{ "host": "127.0.0.1", "port": 5432, "database": "davita",
+               "user": "davita", "password": "...", "schema": "raw" },
+  "backup":  { "dir": "<pasta sincronizada>", "pg_bin": "<...\\PostgreSQL\\18\\bin>",
+               "keep": 1 },
+  "etl":     { "batch_size": 20000 }
+}
+```
+
+---
+
+## 7. Fluxo do ETL (`etl_status_conta.py`)
+
+1. Lê `config.json` e a query (`queries/ecc.sql`).
+2. Conecta no MySQL e obtém a lista/ordem/tipos das 62 colunas via `information_schema`.
+3. Conecta no PostgreSQL; valida a existência dos objetos do schema `raw`.
+4. Reserva um `batch_id` (`nextval('raw.seq_batch')`) e registra linha `INICIADO` em
+   `raw.etl_carga`.
+5. **Backup** (se não for `--no-backup`): `pg_dump -Fc` do banco → arquivo temporário →
+   validação (`pg_restore --list` + tamanho > 0) → move para a pasta sincronizada com o
+   nome `backup_yyyyMMdd-hhmm.dump`.
+6. Abre **transação**:
+   - `TRUNCATE raw.status_conta`;
+   - lê o MySQL em lotes (`SSCursor`, `batch_size`) e grava via `COPY` (`write_row`);
+   - sanitiza datas inválidas para `NULL`;
+   - define `batch_id` e `insert_em` (mesmos para toda a carga);
+   - conta as linhas no destino e **concilia** com as linhas lidas (igual? senão erro);
+   - atualiza `raw.etl_carga` como `SUCESSO`.
+7. `COMMIT`. Em qualquer erro antes do commit → **rollback** e `raw.etl_carga` recebe
+   `ERRO` (em transação separada).
+8. Após sucesso: **rotação de backup** (mantém o mais novo, apaga os antigos).
+
+### Como executar
+```powershell
+& ".\.venv\Scripts\python.exe" etl_status_conta.py
+```
+Opções:
+- `--dry-run`: só lê o MySQL (conta linhas/colunas), sem gravar.
+- `--limit N`: carga de teste com N linhas.
+- `--no-backup`: não gera/rotaciona backup.
+
+---
+
+## 8. Backup e rotação
+
+- Ferramenta: `pg_dump -Fc` (formato custom comprimido) do banco `davita`.
+- Nome: `backup_yyyyMMdd-hhmm.dump` (resolução de minuto; sem tratamento de colisão por
+  segundo, conforme definido).
+- Local: pasta sincronizada do SharePoint (o OneDrive envia para a nuvem).
+- Validação: o dump é gravado em temporário local, verificado com `pg_restore --list`,
+  e só então movido (`os.replace`) para o destino.
+- Rotação: mantém `keep=1` (o mais novo); os demais `backup_*.dump` são apagados após o
+  sucesso da carga.
+- Segurança/recuperação: o dump contém dados sensíveis (saúde) — restringir acesso à
+  pasta/biblioteca. Para recuperação em máquina nova, usar também
+  `pg_dumpall --globals-only` (roles não vão no `pg_dump` do banco).
+
+---
+
+## 9. Validação / resultados da carga real
+
+Carga executada com sucesso (`batch_id=5`), conciliada com a origem:
+
+| Métrica | Origem (MySQL) | Destino (`raw.status_conta`) |
+|---|---|---|
+| Linhas | 2.337.439 | 2.337.439 |
+| Soma `vl_conta` | 1.465.206.944,32 | 1.465.206.944,32 |
+| min(id) / max(id) | 1 / 2.366.927 | 1 / 2.366.927 |
+
+- Datas de nascimento inválidas convertidas para `NULL`: 40.259.
+- Tamanho: tabela ≈ 1.210 MB; banco ≈ 1.218 MB.
+- Tempo da carga completa: ~13 minutos.
+- Backup pré-carga gerado (0,4 MB, pois o banco ainda era pequeno); execuções
+  seguintes gerarão backup do tamanho atual do banco (comprimido).
+
+---
+
+## 10. Problemas encontrados e soluções
+
+- **`psycopg` ausente**: instalado `psycopg[binary]` (wheel cp314 OK).
+- **`pg_dump` sem permissão** em sequência de tabela de outro dono
+  (`teste_id_seq`): concedido `pg_read_all_data` à role `davita`.
+- **Datas "zero"/inválidas do MySQL** (ex.: `0000-01-01`) quebravam o `COPY`:
+  sanitização por tipo de coluna (data/timestamp) convertendo inválidas para `NULL`.
+- **Compressão do PyMySQL indisponível** (`NotImplementedError`): removida a opção;
+  a transferência depende da banda até o MySQL remoto.
+- **Excel: "conector exige componentes"**: instalar **Npgsql 4.0.17** com
+  "Npgsql GAC Installation" (ver `TUTORIAL_OUTRA_MAQUINA.md`). Power BI já traz embutido.
+- **View não encontrada no Excel** (`vw_teste`): qualificar com o schema
+  (`SELECT * FROM dw.vw_teste`), pois o schema padrão não é `dw`.
+
+---
+
+## 11. Conexão no Excel / Power BI
+
+- Servidor: `127.0.0.1` (mesma máquina) ou `10.235.4.20` (outra máquina na rede).
+- Banco: `davita`; Porta: `5432`.
+- Login individual somente leitura (ex.: `bruno.medeiros@davita.com`).
+- Objeto: `dw.vw_teste` (ou tabelas/views do `raw`).
+- Pré-requisitos para outra máquina: Npgsql 4.0.17 no GAC (Excel), liberação no
+  `pg_hba.conf`, firewall TCP 5432 e `listen_addresses='*'`.
+
+---
+
+## 12. Próximos passos
+
+1. Normalizar `raw.status_conta` em modelo **estrela** no schema `dw`
+   (dimensões SCD2 + `fato_status_conta`), conforme o desenho original.
+2. Criar views de consumo e os logins somente leitura definitivos (um por pessoa).
+3. Opcional: avaliar particionamento/otimizações se o consumo crescer.
