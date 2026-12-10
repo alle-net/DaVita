@@ -17,7 +17,7 @@
     "schema": "raw"
   },
   "backup": {
-    "dir": "C:\\caminho\\pasta\\backups",
+    "dir": "C:\\caminho\\pasta\\backups\\Intus",
     "pg_bin": "C:\\Program Files\\PostgreSQL\\18\\bin",
     "keep": 1
   },

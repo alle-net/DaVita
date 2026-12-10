@@ -63,12 +63,12 @@ CREATE TABLE IF NOT EXISTS raw.status_conta (
     "update" text,
     "criado_em" timestamp,
     "atualizado_em" timestamp,
-    "batch_id" bigint NOT NULL,
-    "insert_em" timestamptz NOT NULL
+    "charge" bigint NOT NULL,
+    "insert_in" timestamp(0) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS raw.etl_carga (
-    batch_id bigint PRIMARY KEY,
+    charge bigint PRIMARY KEY,
     iniciado_em timestamptz NOT NULL,
     finalizado_em timestamptz,
     linhas_origem bigint,
@@ -78,6 +78,6 @@ CREATE TABLE IF NOT EXISTS raw.etl_carga (
     backup_arquivo text
 );
 
-CREATE INDEX IF NOT EXISTS ix_status_conta_batch_id ON raw.status_conta (batch_id);
-CREATE INDEX IF NOT EXISTS ix_status_conta_insert_em ON raw.status_conta (insert_em);
+CREATE INDEX IF NOT EXISTS ix_status_conta_charge ON raw.status_conta (charge);
+CREATE INDEX IF NOT EXISTS ix_status_conta_insert_in ON raw.status_conta (insert_in);
 

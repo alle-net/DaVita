@@ -123,8 +123,8 @@ def fazer_backup(pg_cfg, backup_cfg):
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    final = dest_dir / f"backup_{stamp}.dump"
-    tmp = Path(tempfile.gettempdir()) / f"backup_{stamp}_{os.getpid()}.partial"
+    final = dest_dir / f"intus_{stamp}.dump"
+    tmp = Path(tempfile.gettempdir()) / f"intus_{stamp}_{os.getpid()}.partial"
 
     env = os.environ.copy()
     env["PGPASSWORD"] = pg_cfg["password"]
@@ -156,7 +156,7 @@ def rotacionar_backups(backup_cfg, novo):
     dest_dir = Path(backup_cfg["dir"])
     keep = int(backup_cfg.get("keep", 1))
     backups = sorted(
-        dest_dir.glob("backup_*.dump"), key=lambda p: p.stat().st_mtime, reverse=True
+        dest_dir.glob("intus_*.dump"), key=lambda p: p.stat().st_mtime, reverse=True
     )
     manter = set(backups[:keep])
     manter.add(novo)
@@ -172,7 +172,7 @@ def rotacionar_backups(backup_cfg, novo):
 def registrar_batch(pg_conn, batch_id, iniciado):
     with pg_conn.cursor() as cur:
         cur.execute(
-            "insert into raw.etl_carga (batch_id, iniciado_em, status, mensagem)"
+            "insert into raw.etl_carga (charge, iniciado_em, status, mensagem)"
             " values (%s, %s, 'INICIADO', %s)",
             (batch_id, iniciado, f"batch {batch_id} iniciado"),
         )
@@ -182,7 +182,7 @@ def atualizar_erro(pg_conn, batch_id, msg):
     with pg_conn.cursor() as cur:
         cur.execute(
             "update raw.etl_carga set finalizado_em=%s, status='ERRO', mensagem=%s"
-            " where batch_id=%s",
+            " where charge=%s",
             (datetime.now(timezone.utc), msg, batch_id),
         )
 
@@ -221,15 +221,15 @@ def executar_carga(cfg, limit=None, do_backup=True):
                 backup_file = fazer_backup(pg_cfg, backup_cfg)
                 with pg_conn.cursor() as cur:
                     cur.execute(
-                        "update raw.etl_carga set backup_arquivo=%s where batch_id=%s",
+                        "update raw.etl_carga set backup_arquivo=%s where charge=%s",
                         (str(backup_file), batch_id),
                     )
             else:
                 log("Backup ignorado (--no-backup)")
 
-            insert_em = datetime.now(timezone.utc)
+            insert_in = datetime.now().replace(microsecond=0)
             copy_cols = [sql.Identifier(c) for c in cols]
-            copy_cols += [sql.Identifier("batch_id"), sql.Identifier("insert_em")]
+            copy_cols += [sql.Identifier("charge"), sql.Identifier("insert_in")]
             copy_stmt = sql.SQL("COPY raw.status_conta ({}) FROM STDIN").format(
                 sql.SQL(", ").join(copy_cols)
             )
@@ -249,7 +249,7 @@ def executar_carga(cfg, limit=None, do_backup=True):
                                     row = list(row)
                                     for i, dt in date_idx:
                                         row[i] = sanitize_dt(row[i], dt)
-                                copy.write_row(tuple(row) + (batch_id, insert_em))
+                                copy.write_row(tuple(row) + (batch_id, insert_in))
                                 linhas_origem += 1
                                 if linhas_origem % 200000 == 0:
                                     log(f"  ... {linhas_origem} linhas enviadas")
@@ -262,7 +262,7 @@ def executar_carga(cfg, limit=None, do_backup=True):
                     cur.execute(
                         "update raw.etl_carga set finalizado_em=%s, linhas_origem=%s,"
                         " linhas_destino=%s, status='SUCESSO', mensagem=%s"
-                        " where batch_id=%s",
+                        " where charge=%s",
                         (
                             datetime.now(timezone.utc), linhas_origem, linhas_destino,
                             f"carga concluida, batch {batch_id}", batch_id,
