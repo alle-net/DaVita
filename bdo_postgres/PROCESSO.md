@@ -3,7 +3,7 @@
 Documento de registro e **retomada** do projeto. Serve para que uma pessoa (ou uma IA
 nova) entenda o estado atual e continue sem perder contexto. Leia do início ao fim.
 
-Atualizado em: 09/12/2026.
+Atualizado em: 11/12/2026.
 
 ---
 
@@ -48,8 +48,8 @@ Ou, sem gravar nada (só lê a origem MySQL):
 ```
 
 **O que falta / próximo passo**
-- Normalizar `raw.status_conta` em modelo **estrela** no schema `dw`
-  (dimensões SCD2 + `fato_status_conta`). É a próxima etapa.
+- Modelo estrela **definido** (dimensões + `fato_status_conta`, cobertura 62/62 colunas):
+  ver `sql/modelo_dw.md`. Próxima etapa: criar as **views** sobre `raw.status_conta`.
 
 **Regras de trabalho combinadas com o usuário**
 - O usuário pediu para **não criar/alterar nada sem pedido expresso**; aguardar a ordem.
@@ -283,14 +283,28 @@ Carga executada com sucesso (`batch_id=5`), conciliada com a origem:
 
 ---
 
-## 12. Próximos passos
+## 12. Modelo estrela (`dw`) — definido
 
-1. Normalizar `raw.status_conta` em modelo **estrela** no schema `dw`
-   (dimensões SCD2 + `fato_status_conta`), conforme o desenho original:
-   - dimensões: tempo (role-playing), estabelecimento, convênio, plano, hospital,
-     paciente, status, etapa, usuário, setor;
-   - fato: grão = `id` de `status_conta`, chaves degeneradas (nr_interno_conta,
-     nr_atendimento, nr_autorizacao, nr_guia, nr_remessa, nr_titulo, nota_fiscal),
-     medida `vl_conta` e datas via `dim_tempo`.
+Desenho completo e mapa de cobertura 62/62 em [`sql/modelo_dw.md`](sql/modelo_dw.md). Resumo:
+
+- **Fato** `dw.fato_status_conta`: grão = `id` (2.337.439). Medida `vl_conta`;
+  chaves degeneradas (`id_atendimento`, `nr_atendimento`, `nr_interno_conta`,
+  `id_faturamento`, `nr_autorizacao`, `nr_guia`, `nr_remessa`, `lote`, `protocolo`,
+  `nr_titulo`, `nota_fiscal`, `tem_anexo`, `update`); auditoria (`criado_em`,
+  `atualizado_em`, `charge`, `insert_in`).
+- **Dimensões (grão composto = cardinalidade exata):** `dim_estabelecimento` (83),
+  `dim_convenio` (2.398), `dim_plano` (726), `dim_hospital` (792),
+  `dim_paciente` (199.439), `dim_status_conta` (3), `dim_status_autorizacao` (5),
+  `dim_etapa` (8), `dim_procedimento` (134), `dim_medico` (1.155),
+  `dim_usuario` (1.338, role-playing ×6), `dim_setor` (19, role-playing ×6),
+  `dim_tempo` (2.158, role-playing ×9).
+- **Cobertura:** 62/62 colunas originais mapeadas (as 2 de controle ficam na fato).
+- **Implementação:** views sobre `raw.status_conta` — a carga é full replace e atômica,
+  logo a integridade é garantida por construção e não há surrogate a persistir.
+  Surrogate determinística (`dense_rank`) na view; opcional materializar para performance.
+
+## 13. Próximos passos
+
+1. Criar as views de dimensão e a view da fato em `dw` (conforme `sql/modelo_dw.md`).
 2. Criar views de consumo e os logins somente leitura definitivos (um por pessoa).
-3. Opcional: avaliar particionamento/otimizações se o consumo crescer.
+3. Opcional: avaliar `MATERIALIZED VIEW`/particionamento se o consumo crescer.
